@@ -1,0 +1,86 @@
+services:
+  db:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-reservation_db}
+      POSTGRES_USER: ${POSTGRES_USER:-reservation_user}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-CHANGE_ME_LOCAL_DEV_ONLY}
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-reservation_user} -d ${POSTGRES_DB:-reservation_db}"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  redis:
+    image: redis:7-alpine
+    restart: unless-stopped
+    command: ["redis-server", "--appendonly", "yes"]
+    volumes:
+      - redis_data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  api:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    restart: unless-stopped
+    depends_on:
+      db:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    environment:
+      APP_ENV: production
+      DATABASE_URL: postgresql+psycopg2://${POSTGRES_USER:-reservation_user}:${POSTGRES_PASSWORD:-CHANGE_ME_LOCAL_DEV_ONLY}@db:5432/${POSTGRES_DB:-reservation_db}
+      REDIS_URL: redis://redis:6379/0
+      REDIS_ENABLED: "true"
+      JWT_SECRET_KEY: ${JWT_SECRET_KEY:?Set JWT_SECRET_KEY in your .env file before starting docker compose}
+      JOB_EMBEDDED_WORKER: "false"
+      RETENTION_YEARS: "7"
+      RATE_LIMIT_ENABLED: "true"
+      RATE_LIMIT_API_LIMIT: ${RATE_LIMIT_API_LIMIT:-60}
+      RATE_LIMIT_EMAIL_LIMIT: ${RATE_LIMIT_EMAIL_LIMIT:-20}
+      RATE_LIMIT_SMS_LIMIT: ${RATE_LIMIT_SMS_LIMIT:-10}
+      RATE_LIMIT_WEBHOOK_LIMIT: ${RATE_LIMIT_WEBHOOK_LIMIT:-30}
+    ports:
+      - "8000:8000"
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health')"]
+      interval: 10s
+      timeout: 5s
+      retries: 6
+
+  worker:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    restart: unless-stopped
+    command: ["python", "-m", "app.workers.job_worker"]
+    depends_on:
+      api:
+        condition: service_healthy
+      db:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    environment:
+      APP_ENV: production
+      DATABASE_URL: postgresql+psycopg2://${POSTGRES_USER:-reservation_user}:${POSTGRES_PASSWORD:-CHANGE_ME_LOCAL_DEV_ONLY}@db:5432/${POSTGRES_DB:-reservation_db}
+      REDIS_URL: redis://redis:6379/0
+      REDIS_ENABLED: "true"
+      JWT_SECRET_KEY: ${JWT_SECRET_KEY:?Set JWT_SECRET_KEY in your .env file before starting docker compose}
+      JOB_EMBEDDED_WORKER: "false"
+      JOB_MAX_RETRIES: ${JOB_MAX_RETRIES:-5}
+      JOB_BACKOFF_BASE_DELAY_SECONDS: ${JOB_BACKOFF_BASE_DELAY_SECONDS:-2.0}
+      JOB_BACKOFF_MAX_DELAY_SECONDS: ${JOB_BACKOFF_MAX_DELAY_SECONDS:-60.0}
+
+volumes:
+  postgres_data:
+  redis_data:
