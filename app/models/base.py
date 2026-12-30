@@ -90,6 +90,20 @@ SQLITE_RETENTION_TRIGGER_STATEMENTS: tuple[str, ...] = (
     END;
     """,
     """
+    CREATE TRIGGER IF NOT EXISTS prevent_customers_hard_delete
+    BEFORE DELETE ON customers
+    BEGIN
+        SELECT RAISE(ABORT, 'Hard deletion of customers is prohibited by 7-year retention policy');
+    END;
+    """,
+    """
+    CREATE TRIGGER IF NOT EXISTS prevent_notification_templates_hard_delete
+    BEFORE DELETE ON notification_templates
+    BEGIN
+        SELECT RAISE(ABORT, 'Hard deletion of notification_templates is prohibited by 7-year retention policy');
+    END;
+    """,
+    """
     CREATE TRIGGER IF NOT EXISTS prevent_audit_logs_update
     BEFORE UPDATE ON audit_logs
     BEGIN

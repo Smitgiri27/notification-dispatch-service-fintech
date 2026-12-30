@@ -20,7 +20,7 @@ class DeadLetterJob(Base, TimestampMixin, SoftDeleteMixin):
             name="ck_dead_letter_jobs_status",
         ),
         CheckConstraint(
-            "channel IN ('rest_api', 'email', 'sms', 'webhook')",
+            "channel IN ('rest_api', 'email', 'sms', 'webhook', 'whatsapp')",
             name="ck_dead_letter_jobs_channel",
         ),
         Index("ix_dead_letter_status_channel", "status", "channel"),

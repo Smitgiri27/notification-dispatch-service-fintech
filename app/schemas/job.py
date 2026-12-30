@@ -7,7 +7,7 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
-JobChannel = Literal["rest_api", "email", "sms", "webhook"]
+JobChannel = Literal["rest_api", "email", "sms", "webhook", "whatsapp"]
 JobStatus = Literal["pending", "processing", "completed", "failed", "dead_letter"]
 
 

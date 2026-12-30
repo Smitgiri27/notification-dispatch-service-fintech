@@ -10,11 +10,16 @@ from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from app.models.audit_log import AuditLog
+from app.models.dead_letter_notification import DeadLetterNotification
 from app.models.job import Job
+from app.models.notification import Notification
 from app.models.product import Product
 from app.models.reservation import Reservation
+from app.providers.base import PermanentProviderError
+from app.providers.factory import get_provider
 from app.services.audit_service import record_audit_log
 from app.services.reservation_service import expire_due_reservations
+from app.utils.masking import mask_recipient
 from app.utils.time_utils import to_iso_utc, utc_now
 
 JobHandler = Callable[[Session, Job], dict[str, Any]]
@@ -201,10 +206,97 @@ def handle_failing_demo_task(db: Session, job: Job) -> dict[str, Any]:
     }
 
 
+def _dispatch_queued_notification(db: Session, job: Job, expected_channel: str) -> dict[str, Any]:
+    """Send a persisted ``Notification`` record through its channel provider adapter."""
+    _check_simulated_failure(job)
+    payload = job.payload or {}
+    notification_id = payload.get("notification_id")
+    if notification_id is None:
+        raise PermanentProviderError("Notification job payload is missing 'notification_id'.")
+
+    notification = db.get(Notification, int(notification_id))
+    if notification is None:
+        raise PermanentProviderError(f"Notification '{notification_id}' not found.")
+
+    # Idempotency guard: never send the same notification twice on retry.
+    if notification.status == "sent":
+        return {
+            "status": "already_sent",
+            "notification_id": notification.id,
+            "channel": notification.channel,
+            "provider_name": notification.provider_name,
+            "provider_message_id": notification.provider_message_id,
+            "is_simulated": notification.is_simulated,
+        }
+
+    now = utc_now()
+    notification.status = "processing"
+    notification.retry_count = job.retry_count
+    notification.updated_at = now
+    db.flush()
+
+    adapter = get_provider(expected_channel)
+    result = adapter.send(
+        recipient=notification.recipient,
+        message=notification.rendered_message,
+        subject=notification.rendered_subject,
+        notification_id=notification.id,
+    )
+
+    sent_at = utc_now()
+    notification.status = "sent"
+    notification.provider_name = result.provider_name
+    notification.provider_message_id = result.provider_message_id
+    notification.is_simulated = result.is_simulated
+    notification.error_message = None
+    notification.sent_at = sent_at
+    notification.updated_at = sent_at
+
+    record_audit_log(
+        db,
+        entity_type="notification",
+        entity_id=str(notification.id),
+        action="NOTIFICATION_SIMULATED_SENT" if result.is_simulated else "NOTIFICATION_SENT",
+        details={
+            "job_id": job.id,
+            "channel": notification.channel,
+            "recipient_masked": mask_recipient(notification.channel, notification.recipient),
+            "provider_name": result.provider_name,
+            "provider_message_id": result.provider_message_id,
+            "is_simulated": result.is_simulated,
+        },
+    )
+    return {
+        "status": result.status,
+        "notification_id": notification.id,
+        "channel": notification.channel,
+        "provider_name": result.provider_name,
+        "provider_message_id": result.provider_message_id,
+        "is_simulated": result.is_simulated,
+        "detail": result.detail,
+        "sent_at": to_iso_utc(sent_at),
+    }
+
+
+def handle_send_email_notification(db: Session, job: Job) -> dict[str, Any]:
+    return _dispatch_queued_notification(db, job, "email")
+
+
+def handle_send_sms_notification(db: Session, job: Job) -> dict[str, Any]:
+    return _dispatch_queued_notification(db, job, "sms")
+
+
+def handle_send_whatsapp_notification(db: Session, job: Job) -> dict[str, Any]:
+    return _dispatch_queued_notification(db, job, "whatsapp")
+
+
 JOB_HANDLERS: dict[str, JobHandler] = {
     "email_notification": handle_email_notification,
     "sms_notification": handle_sms_notification,
     "webhook_dispatch": handle_webhook_dispatch,
+    "send_email_notification": handle_send_email_notification,
+    "send_sms_notification": handle_send_sms_notification,
+    "send_whatsapp_notification": handle_send_whatsapp_notification,
     "rest_api_sync": handle_rest_api_sync,
     "reservation_confirmation": handle_reservation_confirmation,
     "inventory_expiry_sweep": handle_inventory_expiry_sweep,

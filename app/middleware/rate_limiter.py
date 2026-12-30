@@ -235,8 +235,9 @@ class RestApiRateLimitMiddleware(BaseHTTPMiddleware):
         if path in _EXCLUDED_PATHS or path.startswith("/docs") or path.startswith("/redoc"):
             return await call_next(request)
 
-        # Let POST /jobs enforce its own independent channel quota (email/sms/webhook/rest_api).
-        if request.method == "POST" and path == "/jobs":
+        # Let POST /jobs and POST /notifications enforce their own independent channel quotas
+        # (email/sms/whatsapp/webhook/rest_api).
+        if request.method == "POST" and path in ("/jobs", "/notifications"):
             return await call_next(request)
 
         client_host = request.client.host if request.client else "unknown"

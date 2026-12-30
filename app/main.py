@@ -15,9 +15,21 @@ from app.middleware.error_handlers import register_exception_handlers
 from app.middleware.rate_limiter import RestApiRateLimitMiddleware
 from app.middleware.request_context import RequestContextMiddleware
 from app.models.base import Base
-from app.routers import audit, auth, dead_letters, jobs, monitoring, products, reservations
+from app.routers import (
+    audit,
+    auth,
+    customers,
+    dead_letters,
+    jobs,
+    monitoring,
+    notifications,
+    products,
+    reservations,
+    templates,
+)
 from app.schemas.auth import RegisterRequest
 from app.services.auth_service import register_user
+from app.services.template_service import seed_default_templates
 from app.utils.exceptions import ConflictAppError
 from app.workers.job_worker import worker_instance
 
@@ -27,6 +39,18 @@ OPENAPI_TAGS = [
     {
         "name": "Authentication",
         "description": "Register accounts, obtain JWT access/refresh tokens, refresh tokens, and inspect the authenticated user profile.",
+    },
+    {
+        "name": "Customers",
+        "description": "Manage micro-lending shop owner customers with validation, pagination, filtering, and soft deletion.",
+    },
+    {
+        "name": "Notification Templates",
+        "description": "Create and manage reusable Email, SMS, and WhatsApp notification templates with safe {{variable}} validation.",
+    },
+    {
+        "name": "Notifications",
+        "description": "Queue template-based Email/SMS/WhatsApp notifications, track delivery status, enforce per-channel rate limits, and manage dead-letter notifications.",
     },
     {
         "name": "Products",
@@ -55,24 +79,24 @@ OPENAPI_TAGS = [
 ]
 
 OPENAPI_DESCRIPTION = """
-## Production-Ready Inventory Reservation & Background Job Processing System
+## API & Data Layer – Queue-Backed Notification Service for a Micro-Lending Startup
+
+Queue-backed REST API for a micro-lending startup serving small shop owners that sends **Email**, **SMS**, and **WhatsApp** notifications from reusable templates with exponential-backoff retries, independent per-channel rate limits, and a Dead Letter Queue (DLQ).
+
+*Built by extending the existing Inventory Reservation & Background Job Processing System while preserving authentication, migrations, background workers, rate limiting, DLQ, and existing endpoints.*
 
 ### How to Authenticate (Quick Start)
-1. Scroll to the **Authentication** tag group below and call `POST /auth/register` (choose `role: "admin"` to access restore, dead-letter queue, and audit endpoints).
-2. Call `POST /auth/login` with your `email` and `password` to receive a JWT `access_token` and `refresh_token`.
+1. Call `POST /auth/register` (use `role: "admin"` to access Dead Letter Queue retry, audit logs, and restore endpoints).
+2. Call `POST /auth/login` with your `email` and `password` to receive a JWT `access_token`.
 3. Click **Authorize** at the top right and paste your `access_token` (without the `Bearer ` prefix).
 
-### Seven-Year Data Retention
-All business data (`users`, `products`, `reservations`, `jobs`, `dead_letter_jobs`, `audit_logs`) is protected from physical deletion by both application logic and database-level triggers. `DELETE` endpoints perform **soft deletion** (`deleted_at` + `retention_until = +7 years`). Admins can inspect deleted items (`include_deleted=true`) and restore them via `POST .../restore`.
+### Notification Provider Modes
+- By default, `NOTIFICATION_PROVIDER_MODE=mock` uses clearly labeled development providers (`mock_email`, `mock_sms`, `mock_whatsapp`) with `is_simulated: true` so no external messages are sent or falsely reported as real delivery.
+- Set `NOTIFICATION_PROVIDER_MODE=live` and configure SMTP / SMS / WhatsApp credentials via environment variables to enable live delivery.
 
-### Pagination & Filtering
-List endpoints accept `page`, `limit`, `offset`, `status`, `search`, `sort_by`, and `sort_order`, returning `{ "success": true, "data": [...], "pagination": { "page", "limit", "total", "total_pages" } }`.
-
-### Background Jobs, Exponential Backoff & Dead Letter Queue
-Failed jobs are retried using `delay = min(base_delay * (2 ** retry_count), max_delay)` (default: 2s, 4s, 8s, 16s...). After exceeding `max_retries`, jobs move to the **Dead Letter Queue** (`/dead-letters`) where admins can inspect and manually retry them.
-
-### Per-Channel Rate Limiting
-Independent quotas and windows apply to `rest_api`, `email`, `sms`, and `webhook`. Exceeding a channel limit returns HTTP `429` with `Retry-After` and `X-RateLimit-*` headers. Consuming one channel's quota never affects another channel.
+### Independent Per-Channel Rate Limiting
+Default quotas per 60s window: `email: 20`, `sms: 10`, `whatsapp: 15`, `webhook: 30`, `rest_api: 60`.
+Exceeding a channel limit returns HTTP `429` with `Retry-After` and `X-RateLimit-*` headers.
 
 ### Consistent Error Format
 All errors return:
@@ -125,6 +149,18 @@ def _seed_bootstrap_admin() -> None:
         db.close()
 
 
+def _seed_default_notification_templates() -> None:
+    db = get_session_factory()()
+    try:
+        created = seed_default_templates(db)
+        if created:
+            logger.info("Seeded %d default micro-lending notification template(s).", created)
+    except Exception:
+        logger.exception("Failed seeding default notification templates")
+    finally:
+        db.close()
+
+
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
     settings = get_settings()
@@ -133,6 +169,7 @@ async def lifespan(_app: FastAPI):
     # Ensure schema & retention triggers exist even when started without running alembic first.
     Base.metadata.create_all(bind=get_engine())
     _seed_bootstrap_admin()
+    _seed_default_notification_templates()
 
     if settings.job_embedded_worker:
         worker_instance.start()
@@ -191,6 +228,9 @@ def create_app() -> FastAPI:
 
     application.include_router(monitoring.router)
     application.include_router(auth.router)
+    application.include_router(customers.router)
+    application.include_router(templates.router)
+    application.include_router(notifications.router)
     application.include_router(products.router)
     application.include_router(reservations.router)
     application.include_router(jobs.router)

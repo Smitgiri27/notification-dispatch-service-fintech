@@ -8,8 +8,10 @@ from typing import Literal
 from pydantic import Field, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
-VALID_CHANNELS: tuple[str, ...] = ("rest_api", "email", "sms", "webhook")
-ChannelName = Literal["rest_api", "email", "sms", "webhook"]
+VALID_CHANNELS: tuple[str, ...] = ("rest_api", "email", "sms", "webhook", "whatsapp")
+ChannelName = Literal["rest_api", "email", "sms", "webhook", "whatsapp"]
+NOTIFICATION_CHANNELS: tuple[str, ...] = ("email", "sms", "whatsapp")
+NotificationChannelName = Literal["email", "sms", "whatsapp"]
 
 MINIMUM_RETENTION_YEARS = 7
 
@@ -25,7 +27,7 @@ class Settings(BaseSettings):
     )
 
     # Application
-    app_name: str = "Inventory Reservation & Background Job Processing System"
+    app_name: str = "API & Data Layer – Queue-Backed Notification Service for a Micro-Lending Startup"
     app_env: str = "development"
     app_debug: bool = False
     app_host: str = "127.0.0.1"
@@ -75,6 +77,25 @@ class Settings(BaseSettings):
     rate_limit_sms_window_seconds: int = Field(default=60, ge=1)
     rate_limit_webhook_limit: int = Field(default=30, ge=1)
     rate_limit_webhook_window_seconds: int = Field(default=60, ge=1)
+    rate_limit_whatsapp_limit: int = Field(default=15, ge=1)
+    rate_limit_whatsapp_window_seconds: int = Field(default=60, ge=1)
+
+    # Notification Provider Credentials (never hardcoded; default is safe development mock)
+    notification_provider_mode: str = "mock"
+    smtp_host: str = ""
+    smtp_port: int = Field(default=587, ge=1, le=65535)
+    smtp_username: str = ""
+    smtp_password: str = ""
+    smtp_from_email: str = ""
+    smtp_use_tls: bool = True
+
+    sms_provider_api_url: str = ""
+    sms_provider_api_key: str = ""
+    sms_sender_id: str = ""
+
+    whatsapp_provider_api_url: str = ""
+    whatsapp_provider_api_token: str = ""
+    whatsapp_phone_number_id: str = ""
 
     # Optional bootstrap admin user (only seeded when all three values are provided)
     bootstrap_admin_email: str = ""
@@ -117,6 +138,7 @@ class Settings(BaseSettings):
             "email": (self.rate_limit_email_limit, self.rate_limit_email_window_seconds),
             "sms": (self.rate_limit_sms_limit, self.rate_limit_sms_window_seconds),
             "webhook": (self.rate_limit_webhook_limit, self.rate_limit_webhook_window_seconds),
+            "whatsapp": (self.rate_limit_whatsapp_limit, self.rate_limit_whatsapp_window_seconds),
         }
         if channel not in mapping:
             raise ValueError(f"Unsupported rate-limit channel '{channel}'.")

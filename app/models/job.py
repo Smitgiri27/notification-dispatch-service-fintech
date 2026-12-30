@@ -20,7 +20,7 @@ class Job(Base, TimestampMixin, SoftDeleteMixin):
             name="ck_jobs_status",
         ),
         CheckConstraint(
-            "channel IN ('rest_api', 'email', 'sms', 'webhook')",
+            "channel IN ('rest_api', 'email', 'sms', 'webhook', 'whatsapp')",
             name="ck_jobs_channel",
         ),
         CheckConstraint("retry_count >= 0", name="ck_jobs_retry_count_non_negative"),

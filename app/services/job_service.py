@@ -9,10 +9,13 @@ from typing import Any
 from sqlalchemy import asc, desc, func, or_, select, update
 from sqlalchemy.orm import Session
 
-from app.config import get_settings
+from app.config import VALID_CHANNELS, get_settings
 from app.models.dead_letter_job import DeadLetterJob
+from app.models.dead_letter_notification import DeadLetterNotification
 from app.models.job import Job
+from app.models.notification import Notification
 from app.models.user import User
+from app.providers.base import PermanentProviderError
 from app.schemas.job import JobCreate
 from app.services.audit_service import record_audit_log
 from app.services.redis_client import redis_manager
@@ -132,7 +135,7 @@ def list_jobs(
             raise ValidationAppError(f"Invalid job status '{status}'.")
         filters.append(Job.status == status)
     if channel:
-        if channel not in ("rest_api", "email", "sms", "webhook"):
+        if channel not in VALID_CHANNELS:
             raise ValidationAppError(f"Invalid job channel '{channel}'.")
         filters.append(Job.channel == channel)
     if search:
@@ -236,15 +239,24 @@ def process_single_job(db: Session, job_id: str) -> Job:
         history = list(job.retry_history or [])
         current_retries = int(job.retry_count)
         next_retry_count = current_retries + 1
+        is_permanent = isinstance(exc, PermanentProviderError)
 
-        if next_retry_count > job.max_retries:
+        linked_notification: Notification | None = None
+        notif_id = (job.payload or {}).get("notification_id")
+        if notif_id is not None:
+            try:
+                linked_notification = db.get(Notification, int(notif_id))
+            except (TypeError, ValueError):
+                linked_notification = None
+
+        if is_permanent or next_retry_count > job.max_retries:
             history.append(
                 {
                     "attempt": current_retries + 1,
                     "timestamp": to_iso_utc(now),
                     "error": error_msg,
                     "delay_seconds": None,
-                    "action": "moved_to_dead_letter",
+                    "action": "moved_to_dead_letter_permanent" if is_permanent else "moved_to_dead_letter",
                 }
             )
             job.status = "dead_letter"
@@ -271,6 +283,26 @@ def process_single_job(db: Session, job_id: str) -> Job:
             db.add(dlq_entry)
             db.flush()
 
+            if linked_notification is not None:
+                linked_notification.status = "dead_letter"
+                linked_notification.retry_count = job.retry_count
+                linked_notification.error_message = error_msg
+                linked_notification.updated_at = now
+                db.add(
+                    DeadLetterNotification(
+                        notification_id=linked_notification.id,
+                        job_id=job.id,
+                        dead_letter_job_id=dlq_entry.id,
+                        channel=linked_notification.channel,
+                        failure_reason=error_msg,
+                        retry_count=job.retry_count,
+                        status="dead_letter",
+                        failed_at=now,
+                        created_at=now,
+                        updated_at=now,
+                    )
+                )
+
             record_audit_log(
                 db,
                 entity_type="dead_letter_job",
@@ -283,15 +315,16 @@ def process_single_job(db: Session, job_id: str) -> Job:
                     "retry_count": job.retry_count,
                     "max_retries": job.max_retries,
                     "failure_reason": error_msg,
+                    "permanent_error": is_permanent,
                 },
             )
             db.commit()
             db.refresh(job)
             logger.warning(
-                "Job %s exhausted %d retries and moved to dead-letter queue (dlq_id=%s): %s",
+                "Job %s moved to dead-letter queue (dlq_id=%s, permanent=%s): %s",
                 job.id,
-                job.max_retries,
                 dlq_entry.id,
+                is_permanent,
                 error_msg,
             )
             return job
@@ -320,6 +353,12 @@ def process_single_job(db: Session, job_id: str) -> Job:
         job.next_retry_at = next_retry_at
         job.retry_history = history
         job.updated_at = now
+
+        if linked_notification is not None:
+            linked_notification.status = "retrying"
+            linked_notification.retry_count = next_retry_count
+            linked_notification.error_message = error_msg
+            linked_notification.updated_at = now
 
         record_audit_log(
             db,
@@ -394,7 +433,7 @@ def list_dead_letter_jobs(
             raise ValidationAppError(f"Invalid dead-letter status '{status}'.")
         filters.append(DeadLetterJob.status == status)
     if channel:
-        if channel not in ("rest_api", "email", "sms", "webhook"):
+        if channel not in VALID_CHANNELS:
             raise ValidationAppError(f"Invalid channel '{channel}'.")
         filters.append(DeadLetterJob.channel == channel)
     if search:
